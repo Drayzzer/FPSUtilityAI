@@ -5,6 +5,7 @@ using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.AI;
 using UnityEngine.Rendering;
+using ZombieFPS.Director;
 
 namespace ZombieFPS.Editor
 {
