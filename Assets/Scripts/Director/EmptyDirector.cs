@@ -11,7 +11,15 @@ namespace ZombieFPS.Director
 
         public Dictionary<string, float> Context = new();
         
-
+        [Header("Action Cooldowns")]
+        [SerializeField] private float _playerCooldown;
+        [SerializeField] private float _enemyCooldown;
+        [SerializeField] private float _bonusCooldown;
+        
+        private float _playerTimer;
+        private float _enemyTimer;
+        private float _bonusTimer;
+        
         public void OnGameStart(DirectorContext context, DirectorActions actions)
         {
             Context.Add("Health", 0);
@@ -25,15 +33,38 @@ namespace ZombieFPS.Director
 
         public void Tick(DirectorContext context, DirectorActions actions, float deltaTime)
         {
+            _playerTimer = Mathf.Max(0f, _playerTimer - deltaTime);
+            _enemyTimer = Mathf.Max(0, _enemyTimer - deltaTime);
+            _bonusTimer = Mathf.Max(0f, _bonusTimer - deltaTime);
+
+            // permet d'augmenter la vitesse des ennemis au fur et a mesure du temps 
+            // vitesse normal
+            if (context.GameTime < 120f)
+            {
+                actions.SetEnemySpeedMultiplier(1);
+                Debug.Log("difficulté normale : vitesse x1");
+            }
+            // vitesse * 1.1 au bout de 4 min
+            else if (context.GameTime > 240f)
+            {
+                actions.SetEnemySpeedMultiplier(1.1f);
+                Debug.Log("difficulté normale : vitesse x1.1");
+            }
+            // vitesse * 1.2 après 4 min de jeu
+            else
+            {
+                actions.SetEnemySpeedMultiplier(1.2f);
+                Debug.Log("difficulté normale : vitesse x1.2");
+            }
+            
             // Infos du joueur
             Context["Health"] = context.Player.HealthRatio;
             Context["Ammo"] = context.Player.AmmoRatio;
             Context["Speed"] = context.Player.Speed;
-            Context["Grenades"] = context.Player.MaxGrenades > 0 ? (float)context.Player.MaxGrenades / context.Player.MaxGrenades : 0;
+            Context["Grenades"] = context.Player.MaxGrenades > 0 ? (float)context.Player.Grenades / context.Player.MaxGrenades : 0f;
 
             // Infos des ennemis
             Context["EnemyCount"] = context.MaxAliveEnemies > 0 ? (float)context.CountEnemies() / context.MaxAliveEnemies : 0f;
-
             Context["AlertedEnemies"] = context.MaxAliveEnemies > 0 ? (float)context.CountAlertedEnemies() / context.MaxAliveEnemies : 0f;
 
             // Infos des bonus
@@ -43,13 +74,25 @@ namespace ZombieFPS.Director
 
             if (bestAction != null)
             {
-                Debug.Log("Best Action: " + bestAction.Name);
-
+                // Action Player
                 if (bestAction.Name == "Player")
                 {
-                    actions.SupplyDrop();
+                    bool result = actions.SupplyDrop();
+
+                    if (result)
+                    {
+                        if (context.Player.HealthRatio < 0.3f)
+                        {
+                            _playerTimer = _playerCooldown * 0.5f;
+                        }
+                        else
+                        {
+                            _playerTimer = _playerCooldown;
+                        }
+                    }
                 }
 
+                // Action Enemy
                 if (bestAction.Name == "Enemy")
                 {
                     List<SpawnPointInfo> availablePoints = new List<SpawnPointInfo>();
@@ -63,47 +106,119 @@ namespace ZombieFPS.Director
                     if (availablePoints.Count > 0)
                     {
                         int randomIndex = Random.Range(0, availablePoints.Count);
+
                         SpawnPointInfo spawnPoint = availablePoints[randomIndex];
 
-                        bool spawned = actions.SpawnEnemy(EnemyType.Common, spawnPoint);
-                        Debug.Log("Bonus apparu : " + spawned);
+                        EnemyType enemyType = EnemyType.Common;
+
+                        if (context.Player.HealthRatio > 0.8f)
+                        {
+                            if (Context["EnemyCount"] >= 0.3f)
+                            {
+                                enemyType = EnemyType.Tank;
+                            }
+                            else
+                            {
+                                enemyType = EnemyType.Runner;
+                            }
+                        }
+                        else if (context.Player.HealthRatio >= 0.4f)
+                        {
+                            enemyType = EnemyType.Common;
+                        }
+                        else if (context.Player.HealthRatio >= 0.2f)
+                        {
+                            enemyType = EnemyType.Bloater;
+                        }
+                        
+                        bool result = actions.SpawnEnemy(enemyType, spawnPoint);
+
+                       if (result)
+                       {
+                           if (Context["EnemyCount"] < 0.3f)
+                           {
+                               _enemyTimer = _enemyCooldown * 0.5f;
+                           }
+                           else if (Context["EnemyCount"] > 0.7f)
+                           {
+                               _enemyTimer = _enemyCooldown * 2;
+                           }
+                           else
+                           {
+                               _enemyTimer = _enemyCooldown;
+                           }
+                       }
+                    }
+                }
+
+                // Action Bonus
+                if (bestAction.Name == "Bonus")
+                {
+                    List<SpawnPointInfo> availablePoints = new List<SpawnPointInfo>();
+
+                    foreach (SpawnPointInfo point in context.PickupSpawnPoints)
+                    {
+                        if (!point.IsOccupied && !point.IsVisibleToPlayer)
+                            availablePoints.Add(point);
+                    }
+
+                    if (availablePoints.Count > 0)
+                    {
+                        int randomIndex = Random.Range(0, availablePoints.Count);
+                        SpawnPointInfo spawnPoint = availablePoints[randomIndex];
+
+                        PickupType pickupType = PickupType.Health;
+
+                        // Vérifie les armes qui manquent au joueur
+                        if (!context.Player.HasWeapon(WeaponType.Shotgun))
+                        {
+                            pickupType = PickupType.Shotgun;
+                        }
+                        else if (!context.Player.HasWeapon(WeaponType.Rifle))
+                        {
+                            pickupType = PickupType.Rifle;
+                        }
+                        else
+                        {
+                            // Compare les ressources
+                            float lowestResource = Context["Health"];
+
+                            if (Context["Ammo"] < lowestResource)
+                            {
+                                lowestResource = Context["Ammo"];
+                                pickupType = PickupType.Ammo;
+                            }
+
+                            if (Context["Grenades"] < lowestResource)
+                            {
+                                pickupType = PickupType.Grenade;
+                            }
+                        }
+
+                        bool result = actions.SpawnPickup(pickupType, spawnPoint);
+                        
+                        if (result)
+                            _bonusTimer = _bonusCooldown;
                     }
                 }
             }
-
-            if (bestAction.Name == "Bonus")
-            {
-                List<SpawnPointInfo> availablePoints = new List<SpawnPointInfo>();
-
-                foreach (SpawnPointInfo point in context.PickupSpawnPoints)
-                {
-                    if (!point.IsOccupied && !point.IsVisibleToPlayer)
-                        availablePoints.Add(point);
-                }
-
-                if (availablePoints.Count > 0)
-                {
-                    int randomIndex = Random.Range(0, availablePoints.Count);
-                    SpawnPointInfo spawnPoint = availablePoints[randomIndex];
-                    PickupType pickupType = PickupType.Health;
-
-                    if (Context["Health"] < Context["Ammo"])
-                        pickupType = PickupType.Health;
-                    else
-                        pickupType = PickupType.Ammo;
-                    actions.SpawnPickup(pickupType, spawnPoint);
-                }
-            }
         }
+
         private UtilityAction ChooseAction()
         {
-            // Sélection
+            // Sélection de la meilleure action
             UtilityAction bestAction = null;
             float bestScore = -1f;
 
             foreach (UtilityAction utilityAction in _actions)
             {
                 if (utilityAction == null)
+                    continue;
+                if  (utilityAction.Name == "Player" && _playerTimer > 0f)
+                    continue;
+                if  (utilityAction.Name == "Enemy" && _enemyTimer  > 0f)
+                    continue;
+                if  (utilityAction.Name == "Bonus" && _bonusTimer  > 0f)
                     continue;
 
                 float score = utilityAction.Evaluate(Context);
